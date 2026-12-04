@@ -6,3 +6,10 @@ coverage/
 *.log
 .env*
 !.env.example
+.venv/
+.model-cache/
+.yolo-config/
+.npm-cache/
+.pip-cache/
+.runtime/
+__pycache__/

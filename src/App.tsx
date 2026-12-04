@@ -57,34 +57,35 @@ function canvasToBase64(canvas: HTMLCanvasElement, maxWidth = 1024): string {
   return dataUrl.split(",")[1] || "";
 }
 
-function buildDetectionSignature(detections: Detection[], sourceLabel: string): string {
-  const summary = detections
-    .map((d) => `${d.label}@${d.zone}`)
-    .sort()
-    .join("|");
-  return `${sourceLabel}::${detections.length}::${summary}`;
+interface DetectedFrame {
+  detections: Detection[];
+  canvas: HTMLCanvasElement;
+  label: string;
+  frameId: number;
+  videoTime?: number;
+  yoloMs: number;
 }
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<AppTab>("inference");
-  const [sourceMode, setSourceMode] = useState<InputSourceMode>("sample");
+  const [sourceMode, setSourceMode] = useState<InputSourceMode>("video");
   const [selectedSampleId, setSelectedSampleId] = useState<string>(SAMPLE_SCENES[0].id);
 
   const [detectorConfig, setDetectorConfig] = useState<DetectorConfig>({
-    mode: "transformers-yolo",
+    mode: "backend-api",
     transformersModelId: "Xenova/yolos-tiny",
-    confThreshold: 0.4,
+    confThreshold: 0.25,
     iouThreshold: 0.45,
-    mapCocoToClassroom: true,
+    mapCocoToClassroom: false,
     customOnnxFileName: null,
-    customOnnxClassNames: "hand-raising, reading, writing",
+    customOnnxClassNames: "Using_phone, bend, bow_head, hand-raising, reading, sleep, turn_head, upright, writing",
     customOnnxInputSize: 640,
-    backendYoloMode: "server-gemini-vision",
+    backendYoloMode: "custom-http",
     customBackendYoloUrl: "http://127.0.0.1:8000/predict",
   });
 
   const [vlmConfig, setVlmConfig] = useState<VlmConfig>({
-    provider: "gemini",
+    provider: "local-backend",
     geminiModel: "gemini-3.1-flash-lite",
     customEndpointUrl: "http://127.0.0.1:8001/v1/chat/completions",
     customModelName: "Qwen/Qwen2.5-VL-7B-Instruct",
@@ -97,6 +98,7 @@ export default function App() {
   const [yoloLatencyMs, setYoloLatencyMs] = useState<number | null>(null);
   const [streamFps, setStreamFps] = useState<number | null>(null);
   const [vlmLatencyMs, setVlmLatencyMs] = useState<number | null>(null);
+  const [vlmFrame, setVlmFrame] = useState<{ id: number; videoTime?: number; detections: number } | null>(null);
   const [vlmAnalysis, setVlmAnalysis] = useState<VlmAnalysis | null>(null);
   const [yoloError, setYoloError] = useState<string | null>(null);
   const [vlmError, setVlmError] = useState<string | null>(null);
@@ -115,20 +117,39 @@ export default function App() {
   const vlmInFlightRef = useRef(false);
   const lastFrameTimeRef = useRef<number | null>(null);
   const lastVlmTimeRef = useRef<number>(0);
-  const lastVlmSignatureRef = useRef<string | null>(null);
+  const lastVlmFrameRef = useRef<number | null>(null);
+  const frameSequenceRef = useRef(0);
   const pendingTimerRef = useRef<number | null>(null);
-  const pendingVlmRef = useRef<{
-    detections: Detection[];
-    canvas: HTMLCanvasElement;
-    label: string;
-    signature: string;
-    yoloMs: number;
-  } | null>(null);
-  const captureFnRef = useRef<(() => { canvas: HTMLCanvasElement; label: string } | null) | null>(
-    null
-  );
-  const detectionsRef = useRef<Detection[]>([]);
-  detectionsRef.current = detections;
+  const pendingVlmRef = useRef<DetectedFrame | null>(null);
+  const latestDetectedFrameRef = useRef<DetectedFrame | null>(null);
+  const sourceEpochRef = useRef(0);
+  const continuousRef = useRef(isContinuous);
+  continuousRef.current = isContinuous;
+
+  useEffect(() => {
+    lastFrameTimeRef.current = null;
+    if (!isContinuous) {
+      pendingVlmRef.current = null;
+      if (pendingTimerRef.current !== null) window.clearTimeout(pendingTimerRef.current);
+      pendingTimerRef.current = null;
+    }
+  }, [isContinuous]);
+
+  useEffect(() => {
+    sourceEpochRef.current += 1;
+    pendingVlmRef.current = null;
+    lastVlmFrameRef.current = null;
+    setVlmAnalysis(null);
+    setVlmFrame(null);
+    if (pendingTimerRef.current !== null) window.clearTimeout(pendingTimerRef.current);
+    pendingTimerRef.current = null;
+    return () => {
+      sourceEpochRef.current += 1;
+      pendingVlmRef.current = null;
+      if (pendingTimerRef.current !== null) window.clearTimeout(pendingTimerRef.current);
+      pendingTimerRef.current = null;
+    };
+  }, [detectorConfig, vlmConfig]);
 
   const activeDetectorName = useMemo(() => {
     if (detectorConfig.mode === "transformers-yolo") {
@@ -148,6 +169,7 @@ export default function App() {
   }, [detectorConfig]);
 
   const activeVlmName = useMemo(() => {
+    if (vlmConfig.provider === "local-backend") return "SmolVLM-256M (Local GPU Backend)";
     if (vlmConfig.provider === "browser-smolvlm") {
       return "SmolVLM-256M (Local Browser VLM)";
     }
@@ -155,13 +177,6 @@ export default function App() {
       ? `${vlmConfig.geminiModel} (Cloud VLM)`
       : vlmConfig.customModelName || "Custom OpenAI-Compatible VLM";
   }, [vlmConfig]);
-
-  const handleCaptureRefReady = useCallback(
-    (fn: () => { canvas: HTMLCanvasElement; label: string } | null) => {
-      captureFnRef.current = fn;
-    },
-    []
-  );
 
   const handleUploadOnnxFile = useCallback(async (file: File) => {
     setOnnxStatus(`Loading ${file.name}...`);
@@ -185,13 +200,7 @@ export default function App() {
 
   const executeVlmWithPayload = useCallback(
     async (
-      payload: {
-        detections: Detection[];
-        canvas: HTMLCanvasElement;
-        label: string;
-        signature: string;
-        yoloMs: number;
-      },
+      payload: DetectedFrame,
       providerOverride?: VlmConfig["provider"]
     ) => {
       if (vlmInFlightRef.current) {
@@ -203,6 +212,7 @@ export default function App() {
       const cooldownMs = activeProvider === "gemini" ? 3000 : 1000;
 
       vlmInFlightRef.current = true;
+      const epoch = sourceEpochRef.current;
       setIsVlmRunning(true);
       setVlmError(null);
       lastVlmTimeRef.current = performance.now();
@@ -235,6 +245,8 @@ export default function App() {
               imageBase64,
               mimeType: "image/jpeg",
               detections: payload.detections,
+              frameId: payload.frameId,
+              videoTime: payload.videoTime,
               customInstruction: vlmConfig.customInstruction,
               vlmConfig: {
                 provider: activeProvider,
@@ -269,9 +281,11 @@ export default function App() {
           latencyMs = data.latencyMs ?? 0;
         }
 
-        lastVlmSignatureRef.current = payload.signature;
+        if (epoch !== sourceEpochRef.current) return;
+        lastVlmFrameRef.current = payload.frameId;
         setVlmAnalysis(analysis);
         setVlmLatencyMs(latencyMs);
+        setVlmFrame({ id: payload.frameId, videoTime: payload.videoTime, detections: payload.detections.length });
 
         setRunLogs((prev) => [
           {
@@ -291,7 +305,7 @@ export default function App() {
         ]);
       } catch (err) {
         setModelLoadProgress(null);
-        setVlmError(err instanceof Error ? err.message : "VLM analysis failed.");
+        if (epoch === sourceEpochRef.current) setVlmError(err instanceof Error ? err.message : "VLM analysis failed.");
         if (hitQuotaOrAuthError) {
           pendingVlmRef.current = null;
           if (pendingTimerRef.current !== null) {
@@ -304,8 +318,7 @@ export default function App() {
         setIsVlmRunning(false);
 
         const queued = pendingVlmRef.current;
-        if (!hitQuotaOrAuthError && queued && queued.signature !== lastVlmSignatureRef.current) {
-          pendingVlmRef.current = null;
+        if (epoch === sourceEpochRef.current && continuousRef.current && !hitQuotaOrAuthError && queued && queued.frameId !== lastVlmFrameRef.current) {
           const elapsed = performance.now() - lastVlmTimeRef.current;
           const waitMs = Math.max(0, cooldownMs - elapsed);
           if (pendingTimerRef.current !== null) {
@@ -313,7 +326,11 @@ export default function App() {
           }
           pendingTimerRef.current = window.setTimeout(() => {
             pendingTimerRef.current = null;
-            void executeVlmWithPayload(queued);
+            const latest = pendingVlmRef.current;
+            pendingVlmRef.current = null;
+            if (continuousRef.current && latest && epoch === sourceEpochRef.current) {
+              void executeVlmWithPayload(latest);
+            }
           }, waitMs);
         } else {
           pendingVlmRef.current = null;
@@ -325,31 +342,22 @@ export default function App() {
 
   const handleRunVlm = useCallback(
     async (providerOverride?: VlmConfig["provider"]) => {
-      const capture = captureFnRef.current?.();
-      if (!capture) {
-        setVlmError("No active image or video frame ready to analyze.");
+      const payload = latestDetectedFrameRef.current;
+      if (!payload) {
+        setVlmError("Run YOLO on a frame before VLM analysis.");
         return;
       }
-      const currentDetections = detectionsRef.current;
-      const signature = buildDetectionSignature(currentDetections, capture.label);
-      await executeVlmWithPayload(
-        {
-          detections: currentDetections,
-          canvas: cloneCanvas(capture.canvas),
-          label: capture.label,
-          signature,
-          yoloMs: yoloLatencyMs ?? 0,
-        },
-        providerOverride
-      );
+      await executeVlmWithPayload(payload, providerOverride);
     },
-    [executeVlmWithPayload, yoloLatencyMs]
+    [executeVlmWithPayload]
   );
 
   const handleDetectFrame = useCallback(
-    async (canvas: HTMLCanvasElement, sourceLabel: string) => {
+    async (canvas: HTMLCanvasElement, sourceLabel: string, videoTime?: number) => {
       if (detectInFlightRef.current) return;
       detectInFlightRef.current = true;
+      const epoch = sourceEpochRef.current;
+      canvas = cloneCanvas(canvas);
       setIsDetecting(true);
       setYoloError(null);
 
@@ -429,6 +437,10 @@ export default function App() {
           latency = data.inferenceMs ?? 0;
         }
 
+        if (epoch !== sourceEpochRef.current) return;
+        const detectedFrame: DetectedFrame = { detections: nextDetections, canvas,
+          label: sourceLabel, frameId: ++frameSequenceRef.current, videoTime, yoloMs: latency };
+        latestDetectedFrameRef.current = detectedFrame;
         const now = performance.now();
         if (lastFrameTimeRef.current !== null && isContinuous) {
           const dt = now - lastFrameTimeRef.current;
@@ -466,40 +478,18 @@ export default function App() {
           ]);
         }
 
-        // Reactive real-time VLM sync whenever YOLO detections change
+        // Keep exactly one latest YOLO frame, even when labels/counts stay unchanged or empty.
         if (vlmConfig.autoSyncMode === "on-change") {
-          const nextSig = buildDetectionSignature(nextDetections, sourceLabel);
-          if (nextSig !== lastVlmSignatureRef.current) {
+          pendingVlmRef.current = detectedFrame;
+          if (!vlmInFlightRef.current && pendingTimerRef.current === null) {
             const cooldownMs = vlmConfig.provider === "gemini" ? 3000 : 1000;
-            const elapsedSinceVlm = now - lastVlmTimeRef.current;
-            const payload = {
-              detections: nextDetections,
-              canvas: cloneCanvas(canvas),
-              label: sourceLabel,
-              signature: nextSig,
-              yoloMs: latency,
-            };
-
-            if (!isContinuous || (!vlmInFlightRef.current && elapsedSinceVlm >= cooldownMs)) {
-              if (pendingTimerRef.current !== null) {
-                window.clearTimeout(pendingTimerRef.current);
-                pendingTimerRef.current = null;
-              }
-              void executeVlmWithPayload(payload);
-            } else {
-              pendingVlmRef.current = payload;
-              if (!vlmInFlightRef.current && pendingTimerRef.current === null) {
-                const waitMs = Math.max(50, cooldownMs - elapsedSinceVlm);
-                pendingTimerRef.current = window.setTimeout(() => {
-                  pendingTimerRef.current = null;
-                  const latest = pendingVlmRef.current;
-                  pendingVlmRef.current = null;
-                  if (latest && latest.signature !== lastVlmSignatureRef.current) {
-                    void executeVlmWithPayload(latest);
-                  }
-                }, waitMs);
-              }
-            }
+            const waitMs = isContinuous ? Math.max(0, cooldownMs - (now - lastVlmTimeRef.current)) : 0;
+            pendingTimerRef.current = window.setTimeout(() => {
+              pendingTimerRef.current = null;
+              const latest = pendingVlmRef.current;
+              pendingVlmRef.current = null;
+              if (latest && epoch === sourceEpochRef.current) void executeVlmWithPayload(latest);
+            }, waitMs);
           }
         }
       } catch (err) {
@@ -538,10 +528,13 @@ export default function App() {
   }, [isContinuous, vlmConfig.autoSyncMode, handleRunVlm]);
 
   const handleChangeSourceMode = (mode: InputSourceMode) => {
+    sourceEpochRef.current += 1;
+    latestDetectedFrameRef.current = null;
     setIsContinuous(false);
     setDetections([]);
     setVlmAnalysis(null);
-    lastVlmSignatureRef.current = null;
+    lastVlmFrameRef.current = null;
+    setVlmFrame(null);
     pendingVlmRef.current = null;
     if (pendingTimerRef.current !== null) {
       window.clearTimeout(pendingTimerRef.current);
@@ -553,9 +546,12 @@ export default function App() {
   };
 
   const handleSelectSample = (sampleId: string) => {
+    sourceEpochRef.current += 1;
+    latestDetectedFrameRef.current = null;
     setIsContinuous(false);
     setVlmAnalysis(null);
-    lastVlmSignatureRef.current = null;
+    lastVlmFrameRef.current = null;
+    setVlmFrame(null);
     pendingVlmRef.current = null;
     if (pendingTimerRef.current !== null) {
       window.clearTimeout(pendingTimerRef.current);
@@ -605,7 +601,7 @@ export default function App() {
             <span>Conf &ge; {detectorConfig.confThreshold.toFixed(2)}</span>
             <span aria-hidden="true">·</span>
             <span>
-              {detectorConfig.mode === "custom-onnx"
+              {detectorConfig.mode === "custom-onnx" || (detectorConfig.mode === "backend-api" && detectorConfig.backendYoloMode === "custom-http")
                 ? "Custom Fine-Tuned Mode"
                 : "Pretrained Evaluation Mode"}
             </span>
@@ -637,7 +633,6 @@ export default function App() {
                   setDetectorConfig((prev) => ({ ...prev, confThreshold: val }))
                 }
                 modelLoadProgress={modelLoadProgress}
-                onCaptureRefReady={handleCaptureRefReady}
               />
             </div>
 
@@ -648,6 +643,7 @@ export default function App() {
                 streamFps={streamFps}
                 vlmLatencyMs={vlmLatencyMs}
                 vlmAnalysis={vlmAnalysis}
+                vlmFrame={vlmFrame}
                 vlmError={vlmError}
                 yoloError={yoloError}
                 isVlmRunning={isVlmRunning}

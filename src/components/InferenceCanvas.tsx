@@ -23,7 +23,7 @@ interface InferenceCanvasProps {
   detections: Detection[];
   isContinuous: boolean;
   onToggleContinuous: () => void;
-  onDetectFrame: (canvas: HTMLCanvasElement, sourceLabel: string) => Promise<void>;
+  onDetectFrame: (canvas: HTMLCanvasElement, sourceLabel: string, videoTime?: number) => Promise<void>;
   isDetecting: boolean;
   showZoneGrid: boolean;
   onToggleZoneGrid: () => void;
@@ -32,7 +32,6 @@ interface InferenceCanvasProps {
   confThreshold: number;
   onChangeConfThreshold: (val: number) => void;
   modelLoadProgress: string | null;
-  onCaptureRefReady: (captureFn: () => { canvas: HTMLCanvasElement; label: string } | null) => void;
 }
 
 export function InferenceCanvas({
@@ -52,12 +51,12 @@ export function InferenceCanvas({
   confThreshold,
   onChangeConfThreshold,
   modelLoadProgress,
-  onCaptureRefReady,
 }: InferenceCanvasProps) {
   const [uploadedImageUrl, setUploadedImageUrl] = useState<string | null>(null);
   const [uploadedImageName, setUploadedImageName] = useState<string>("Uploaded Image");
   const [uploadedVideoUrl, setUploadedVideoUrl] = useState<string | null>(null);
   const [uploadedVideoName, setUploadedVideoName] = useState<string>("Uploaded Video");
+  const [videoError, setVideoError] = useState<string | null>(null);
   const [webcamActive, setWebcamActive] = useState(false);
   const [webcamError, setWebcamError] = useState<string | null>(null);
   const [videoPlaying, setVideoPlaying] = useState(false);
@@ -70,6 +69,20 @@ export function InferenceCanvas({
   const captureCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch("/api/local/config", { signal: controller.signal }).then(async (response) => {
+      if (!response.ok) throw new Error("Cannot load local video configuration");
+      const config = await response.json();
+      setUploadedVideoUrl(config.videoUrl);
+      setUploadedVideoName(config.videoName);
+    }).catch((error) => { if (!controller.signal.aborted) setVideoError(String(error)); });
+    return () => controller.abort();
+  }, []);
+
+  useEffect(() => () => { if (uploadedVideoUrl?.startsWith("blob:")) URL.revokeObjectURL(uploadedVideoUrl); }, [uploadedVideoUrl]);
+  useEffect(() => () => { if (uploadedImageUrl?.startsWith("blob:")) URL.revokeObjectURL(uploadedImageUrl); }, [uploadedImageUrl]);
 
   const activeSample =
     SAMPLE_SCENES.find((s) => s.id === selectedSampleId) ?? SAMPLE_SCENES[0];
@@ -135,6 +148,7 @@ export function InferenceCanvas({
   const captureCurrentFrame = useCallback((): {
     canvas: HTMLCanvasElement;
     label: string;
+    videoTime?: number;
   } | null => {
     if (!captureCanvasRef.current) {
       captureCanvasRef.current = document.createElement("canvas");
@@ -157,12 +171,8 @@ export function InferenceCanvas({
     canvas.width = video.videoWidth;
     canvas.height = video.videoHeight;
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    return { canvas, label: activeSourceLabel };
+    return { canvas, label: activeSourceLabel, videoTime: video.currentTime };
   }, [activeSourceLabel, sourceMode]);
-
-  useEffect(() => {
-    onCaptureRefReady(captureCurrentFrame);
-  }, [captureCurrentFrame, onCaptureRefReady]);
 
   // Draw bounding boxes & optional 3-zone grid overlay whenever detections or media size change
   useEffect(() => {
@@ -245,12 +255,14 @@ export function InferenceCanvas({
 
     const tick = async () => {
       if (cancelled) return;
-      const frame = captureCurrentFrame();
+      const video = videoRef.current;
+      const frame = sourceMode === "video" && (!video || video.paused || video.ended)
+        ? null : captureCurrentFrame();
       if (frame) {
-        await onDetectFrame(frame.canvas, frame.label);
+        await onDetectFrame(frame.canvas, frame.label, frame.videoTime);
       }
       if (!cancelled) {
-        timerId = window.setTimeout(tick, 60);
+        timerId = window.setTimeout(tick, frame ? 0 : 50);
       }
     };
 
@@ -259,7 +271,7 @@ export function InferenceCanvas({
       cancelled = true;
       if (timerId !== null) window.clearTimeout(timerId);
     };
-  }, [isContinuous, captureCurrentFrame, onDetectFrame]);
+  }, [isContinuous, captureCurrentFrame, onDetectFrame, sourceMode]);
 
   // Re-run YOLO on still image/sample when confidence threshold changes
   useEffect(() => {
@@ -271,7 +283,7 @@ export function InferenceCanvas({
     const timer = window.setTimeout(() => {
       const frame = captureCurrentFrame();
       if (frame) {
-        void onDetectFrame(frame.canvas, frame.label);
+        void onDetectFrame(frame.canvas, frame.label, frame.videoTime);
       }
     }, 220);
 
@@ -284,6 +296,7 @@ export function InferenceCanvas({
     const objectUrl = URL.createObjectURL(file);
 
     if (sourceMode === "video" || file.type.startsWith("video/")) {
+      setVideoError(null);
       setUploadedVideoUrl(objectUrl);
       setUploadedVideoName(file.name);
       onChangeSourceMode("video");
@@ -300,7 +313,19 @@ export function InferenceCanvas({
   const handleSingleDetect = async () => {
     const frame = captureCurrentFrame();
     if (!frame) return;
-    await onDetectFrame(frame.canvas, frame.label);
+    await onDetectFrame(frame.canvas, frame.label, frame.videoTime);
+  };
+
+  const toggleVideoLoop = async () => {
+    if (sourceMode === "video" && videoRef.current) {
+      if (isContinuous) videoRef.current.pause();
+      else {
+        if (videoRef.current.ended) videoRef.current.currentTime = 0;
+        try { await videoRef.current.play(); }
+        catch (error) { setVideoError(String(error)); return; }
+      }
+    }
+    onToggleContinuous();
   };
 
   const handleImageLoaded = () => {
@@ -312,7 +337,7 @@ export function InferenceCanvas({
       if (sourceMode === "sample" || sourceMode === "image") {
         const frame = captureCurrentFrame();
         if (frame) {
-          void onDetectFrame(frame.canvas, frame.label);
+          void onDetectFrame(frame.canvas, frame.label, frame.videoTime);
         }
       }
     }
@@ -320,6 +345,7 @@ export function InferenceCanvas({
 
   return (
     <section className="flex flex-col gap-4">
+      {videoError && <p role="alert" className="text-sm text-red-700">{videoError}</p>}
       {/* Source Mode Segmented Bar + Threshold Quick Control */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3">
         <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1">
@@ -473,6 +499,10 @@ export function InferenceCanvas({
               src={uploadedVideoUrl}
               controls
               playsInline
+              muted
+              onError={() => setVideoError("Video could not be played. Check the file path and browser codec support.")}
+              onLoadedData={() => { void handleSingleDetect(); }}
+              onEnded={() => { if (isContinuous) onToggleContinuous(); }}
               onLoadedMetadata={(e) => {
                 const v = e.currentTarget;
                 if (v.videoWidth > 0) {
@@ -530,6 +560,8 @@ export function InferenceCanvas({
           {/* Synchronized Bounding Box Overlay */}
           <canvas
             ref={overlayCanvasRef}
+            data-testid="detection-overlay"
+            data-detection-count={detections.length}
             className="pointer-events-none absolute inset-0 h-full w-full object-contain"
           />
 
@@ -577,7 +609,7 @@ export function InferenceCanvas({
             {(sourceMode === "webcam" || sourceMode === "video") && (
               <button
                 type="button"
-                onClick={onToggleContinuous}
+                onClick={() => void toggleVideoLoop()}
                 disabled={
                   (sourceMode === "webcam" && !webcamActive) ||
                   (sourceMode === "video" && !uploadedVideoUrl)

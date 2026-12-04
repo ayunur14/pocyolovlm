@@ -11,6 +11,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
+const localConfig = JSON.parse(fs.readFileSync(path.join(__dirname, "local-config.json"), "utf8"));
 
 function getGeminiClient() {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -69,6 +70,25 @@ async function createServer() {
   const app = express();
   app.use(express.json({ limit: "25mb" }));
 
+  app.get("/api/local/config", (_req, res) => {
+    res.json({ videoUrl: "/api/local/video", videoName: path.basename(localConfig.testVideo),
+      vlmModel: localConfig.vlmModel, yoloEndpoint: `${localConfig.yoloUrl}/predict` });
+  });
+  app.get("/api/local/video", (_req, res) => {
+    res.sendFile(path.resolve(__dirname, localConfig.testVideo));
+  });
+  app.get("/api/local/health", async (_req, res) => {
+    const checks = await Promise.all([localConfig.yoloUrl, localConfig.vlmUrl].map(async (url: string) => {
+      try {
+        const response = await fetch(`${url}/health`, { signal: AbortSignal.timeout(3000) });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        return await response.json();
+      } catch (error) { return { ready: false, error: String(error) }; }
+    }));
+    const ready = checks.every((item) => item.ready);
+    res.status(ready ? 200 : 503).json({ ready, yolo: checks[0], vlm: checks[1] });
+  });
+
   // Health check
   app.get("/api/health", (_req, res) => {
     res.json({
@@ -118,10 +138,10 @@ async function createServer() {
       const {
         imageBase64,
         mimeType = "image/jpeg",
-        confThreshold = 0.35,
+        confThreshold = localConfig.confidenceThreshold ?? 0.25,
         iouThreshold = 0.45,
-        targetMode = "server-gemini-vision",
-        customEndpointUrl,
+        targetMode = "custom-http",
+        customEndpointUrl = `${localConfig.yoloUrl}/predict`,
         targetClasses = ["hand-raising", "reading", "writing"],
       } = req.body as {
         imageBase64?: string;
@@ -320,7 +340,7 @@ async function createServer() {
         detections?: DetectionInput[];
         customInstruction?: string;
         vlmConfig?: {
-          provider?: "gemini" | "openai-compatible";
+          provider?: "gemini" | "openai-compatible" | "local-backend";
           geminiModel?: "gemini-3.1-flash-lite" | "gemini-4-hydrogen";
           endpointUrl?: string;
           modelName?: string;
@@ -334,6 +354,24 @@ async function createServer() {
       }
 
       const promptText = buildPaperPrompt(detections, customInstruction);
+
+      if (!vlmConfig?.provider || vlmConfig.provider === "local-backend") {
+        const upstream = await fetch(`${localConfig.vlmUrl}/analyze`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ image_base64: imageBase64, detections,
+            frame_id: req.body.frameId, video_time: req.body.videoTime,
+            custom_instruction: customInstruction || "" }),
+          signal: AbortSignal.timeout(30000),
+        });
+        const payload = await upstream.json();
+        if (!upstream.ok) {
+          res.status(upstream.status).json({ error: payload.detail || "Local VLM inference failed" });
+          return;
+        }
+        res.json(payload);
+        return;
+      }
 
       // If YOLO detected nothing, do not let the VLM guess from the raw image
       if (!detections || detections.length === 0) {
@@ -571,8 +609,8 @@ async function createServer() {
     }
   }
 
-  app.listen(PORT, "0.0.0.0", () => {
-    console.log(`ClassSense Lab server listening on http://0.0.0.0:${PORT}`);
+  app.listen(PORT, "127.0.0.1", () => {
+    console.log(`ClassSense Lab server listening on http://127.0.0.1:${PORT}`);
   });
 }
 

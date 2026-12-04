@@ -8,6 +8,7 @@ interface AnalysisPanelProps {
   streamFps: number | null;
   vlmLatencyMs: number | null;
   vlmAnalysis: VlmAnalysis | null;
+  vlmFrame: { id: number; videoTime?: number; detections: number } | null;
   vlmError: string | null;
   yoloError: string | null;
   isVlmRunning: boolean;
@@ -25,6 +26,7 @@ export function AnalysisPanel({
   streamFps,
   vlmLatencyMs,
   vlmAnalysis,
+  vlmFrame,
   vlmError,
   yoloError,
   isVlmRunning,
@@ -117,10 +119,10 @@ export function AnalysisPanel({
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
           <div>
             <h2 className="text-sm font-semibold text-slate-900">
-              VLM Explanation (YOLO-Grounded)
+              VLM Explanation & Visual Context
             </h2>
             <p className="mt-0.5 text-xs text-slate-500 truncate max-w-[260px]">
-              {activeVlmName} · Explains YOLO detections only
+              {activeVlmName} · Counts from YOLO, narrative from VLM
             </p>
           </div>
 
@@ -131,7 +133,7 @@ export function AnalysisPanel({
               onChange={(e) => onChangeAutoSyncMode(e.target.value as VlmAutoSyncMode)}
               className="rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-xs text-slate-700 focus-visible:outline-2 focus-visible:outline-blue-600"
             >
-              <option value="on-change">Auto-Sync on YOLO Change</option>
+              <option value="on-change">Realtime · latest YOLO frame (~1s)</option>
               <option value="interval-5">Auto every 5s</option>
               <option value="interval-10">Auto every 10s</option>
               <option value="manual">Manual Only</option>
@@ -151,6 +153,14 @@ export function AnalysisPanel({
             </button>
           </div>
         </div>
+
+        {vlmFrame && (
+          <p data-testid="vlm-frame" data-frame-id={vlmFrame.id} data-video-time={vlmFrame.videoTime}
+            className="mt-3 text-[11px] font-mono text-slate-500">
+            Frame #{vlmFrame.id}{vlmFrame.videoTime !== undefined ? ` · Video ${vlmFrame.videoTime.toFixed(1)}s` : ""}
+            {` · ${vlmFrame.detections} YOLO detections`}{isVlmRunning ? " · Updating…" : ""}
+          </p>
+        )}
 
         {isVlmRunning && !vlmAnalysis ? (
           <div className="space-y-3 py-6">
@@ -172,7 +182,7 @@ export function AnalysisPanel({
                   </span>
                   <span className="text-slate-300" aria-hidden="true">·</span>
                   <span className="font-mono text-base font-bold tabular-nums text-slate-900">
-                    {vlmAnalysis.engagementScore.toFixed(2)}
+                    {vlmAnalysis.engagementScore?.toFixed(2) ?? "N/A"}
                   </span>
                 </div>
               </div>
@@ -180,7 +190,7 @@ export function AnalysisPanel({
                 <div
                   className={`h-full transition-all duration-300 ${scoreColor}`}
                   style={{
-                    width: `${Math.max(0, Math.min(100, vlmAnalysis.engagementScore * 100))}%`,
+                    width: `${Math.max(0, Math.min(100, (vlmAnalysis.engagementScore ?? 0) * 100))}%`,
                   }}
                 />
               </div>

@@ -5,7 +5,7 @@ export type DetectorBackendMode =
   | "custom-onnx"
   | "backend-api";
 
-export type VlmProviderMode = "gemini" | "browser-smolvlm" | "openai-compatible";
+export type VlmProviderMode = "gemini" | "browser-smolvlm" | "openai-compatible" | "local-backend";
 
 export type GeminiVlmModel = "gemini-3.1-flash-lite" | "gemini-4-hydrogen";
 
@@ -32,7 +32,7 @@ export interface SpatialPattern {
 }
 
 export interface VlmAnalysis {
-  engagementScore: number;
+  engagementScore: number | null;
   engagementLevel: "High" | "Moderate" | "Low" | string;
   narrativeSummary: string;
   behaviorDistributionSummary: string;

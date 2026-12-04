@@ -387,13 +387,18 @@ export function ModelAdapterView({
               02. Macro-Level VLM Adapter
             </h2>
             <p className="mt-1 text-xs text-slate-500">
-              Zero-shot semantic interpretation from (Image I, Detection Prompt T). Use pretrained Gemini VLM now or attach Qwen2.5-VL-7B later.
+              Interpret video frames with the local GPU VLM or configure another provider.
             </p>
           </div>
           <Server className="h-5 w-5 text-teal-600 shrink-0" />
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <button type="button" onClick={() => onUpdateVlmConfig({ provider: "local-backend" })}
+            className={`rounded-lg border p-3 text-left ${vlmConfig.provider === "local-backend" ? "border-blue-600 bg-blue-50/50" : "border-slate-200"}`}>
+            <p className="text-xs font-semibold">Local GPU VLM</p>
+            <p className="text-[11px] text-slate-500">SmolVLM-256M · Python backend</p>
+          </button>
           <button
             type="button"
             onClick={() => onUpdateVlmConfig({ provider: "gemini" })}
@@ -447,7 +452,11 @@ export function ModelAdapterView({
           </button>
         </div>
 
-        {vlmConfig.provider === "gemini" ? (
+        {vlmConfig.provider === "local-backend" ? (
+          <p className="rounded-lg bg-slate-50 p-4 text-xs text-slate-600">
+            SmolVLM runs locally alongside your trained YOLO model. Video detection continues while VLM analyzes a sampled frame.
+          </p>
+        ) : vlmConfig.provider === "gemini" ? (
           <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs text-slate-600 space-y-3">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
@@ -566,7 +575,7 @@ export function ModelAdapterView({
             className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800"
           >
             <option value="on-change">
-              Real-time reactive (auto-update whenever YOLO detections change)
+              Realtime: latest YOLO frame, including unchanged / empty detections (~1s)
             </option>
             <option value="interval-5">Fixed interval every 5 seconds during live loop</option>
             <option value="interval-10">Fixed interval every 10 seconds during live loop</option>

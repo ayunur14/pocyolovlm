@@ -1,0 +1,9 @@
+# CUDA torch/torchvision are inherited from the existing training environment.
+fastapi==0.115.12
+uvicorn==0.34.2
+ultralytics==8.4.183
+transformers==4.53.3
+huggingface-hub==0.33.4
+safetensors==0.5.3
+opencv-python>=4.8
+Pillow>=10
