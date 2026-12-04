@@ -9,7 +9,10 @@ foreach ($name in @('web', 'vlm', 'yolo')) {
     $marker = if ($name -eq 'web') { 'node_modules/tsx/dist/cli.mjs server.ts' } else { "backend/service.py $name" }
     if ($process.CommandLine -notlike "*$marker*") { throw "PID $servicePid was reused; refusing to stop it." }
     function Stop-ServiceTree([int]$parentId) {
-        Get-CimInstance Win32_Process -Filter "ParentProcessId = $parentId" | ForEach-Object { Stop-ServiceTree $_.ProcessId }
+        # Windows closes the console host when its application exits.
+        Get-CimInstance Win32_Process -Filter "ParentProcessId = $parentId" |
+            Where-Object { $_.Name -ne 'conhost.exe' } |
+            ForEach-Object { Stop-ServiceTree $_.ProcessId }
         $running = Get-Process -Id $parentId -ErrorAction SilentlyContinue
         if ($running) {
             try { $running.Kill() }

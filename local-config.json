@@ -1,5 +1,5 @@
 {
-  "yoloWeights": "../hasil_yolo11_transformer/20261126_215709_848560/training/baseline/weights/best.pt",
+  "yoloWeights": "model/bestbaseline.pt",
   "testVideo": "../../bulilas3/video/MVI_0004.MP4",
   "vlmModel": "HuggingFaceTB/SmolVLM-256M-Instruct",
   "yoloUrl": "http://127.0.0.1:8000",

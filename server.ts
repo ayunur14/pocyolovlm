@@ -71,7 +71,9 @@ async function createServer() {
   app.use(express.json({ limit: "25mb" }));
 
   app.get("/api/local/config", (_req, res) => {
-    res.json({ videoUrl: "/api/local/video", videoName: path.basename(localConfig.testVideo),
+    const videoAvailable = Boolean(localConfig.testVideo) && fs.existsSync(path.resolve(__dirname, localConfig.testVideo));
+    res.json({ videoUrl: videoAvailable ? "/api/local/video" : null,
+      videoName: videoAvailable ? path.basename(localConfig.testVideo) : "Uploaded Video",
       vlmModel: localConfig.vlmModel, yoloEndpoint: `${localConfig.yoloUrl}/predict` });
   });
   app.get("/api/local/video", (_req, res) => {

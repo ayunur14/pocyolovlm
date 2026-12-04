@@ -37,7 +37,13 @@ export function getBehaviorColor(label: string): {
   dot: string;
 } {
   const normalized = label.toLowerCase();
-  if (normalized.includes("hand") || normalized === "raising" || normalized === "person") {
+  if (
+    normalized.includes("hand") ||
+    normalized === "raising" ||
+    normalized === "person" ||
+    normalized === "answer" ||
+    normalized === "guide"
+  ) {
     return {
       stroke: "#2563EB",
       fill: "rgba(37, 99, 235, 0.14)",
@@ -64,6 +70,30 @@ export function getBehaviorColor(label: string): {
       fill: "rgba(217, 119, 6, 0.14)",
       text: "#B45309",
       dot: "bg-amber-600",
+    };
+  }
+  if (normalized === "discuss" || normalized === "on-stage interaction") {
+    return {
+      stroke: "#7C3AED",
+      fill: "rgba(124, 58, 237, 0.14)",
+      text: "#6D28D9",
+      dot: "bg-violet-600",
+    };
+  }
+  if (normalized === "teacher") {
+    return {
+      stroke: "#E11D48",
+      fill: "rgba(225, 29, 72, 0.14)",
+      text: "#BE123C",
+      dot: "bg-rose-600",
+    };
+  }
+  if (normalized === "screen" || normalized === "blackboard") {
+    return {
+      stroke: "#0891B2",
+      fill: "rgba(8, 145, 178, 0.14)",
+      text: "#0E7490",
+      dot: "bg-cyan-600",
     };
   }
   return {

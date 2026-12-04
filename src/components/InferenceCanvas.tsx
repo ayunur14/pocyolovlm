@@ -220,10 +220,12 @@ export function InferenceCanvas({
     ctx.font = `600 ${fontSize}px "JetBrains Mono", monospace`;
 
     for (const det of detections) {
-      const bx = det.bbox.x * w;
-      const by = det.bbox.y * h;
-      const bw = det.bbox.w * w;
-      const bh = det.bbox.h * h;
+      const x = Math.max(0, Math.min(1, det.bbox.x));
+      const y = Math.max(0, Math.min(1, det.bbox.y));
+      const bx = x * w;
+      const by = y * h;
+      const bw = Math.max(0, Math.min(1 - x, det.bbox.w)) * w;
+      const bh = Math.max(0, Math.min(1 - y, det.bbox.h)) * h;
       const colors = getBehaviorColor(det.label);
 
       ctx.fillStyle = colors.fill;
@@ -237,13 +239,14 @@ export function InferenceCanvas({
       const tagText = `${prefix}${det.label} ${det.confidence.toFixed(2)}`;
       const textWidth = ctx.measureText(tagText).width;
       const tagHeight = fontSize + 10;
-      const tagY = by - tagHeight >= 0 ? by - tagHeight : by;
+      const tagX = Math.max(0, Math.min(bx, w - textWidth - 12));
+      const tagY = Math.max(0, Math.min(by - tagHeight >= 0 ? by - tagHeight : by, h - tagHeight));
 
       ctx.fillStyle = colors.stroke;
-      ctx.fillRect(bx, tagY, textWidth + 12, tagHeight);
+      ctx.fillRect(tagX, tagY, textWidth + 12, tagHeight);
 
       ctx.fillStyle = "#FFFFFF";
-      ctx.fillText(tagText, bx + 6, tagY + fontSize + 1);
+      ctx.fillText(tagText, tagX + 6, tagY + fontSize + 1);
     }
   }, [detections, mediaSize, showZoneGrid, showObjectIds]);
 

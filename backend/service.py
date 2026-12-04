@@ -146,7 +146,7 @@ def predict(body: FrameRequest):
         runtime["requests"] = runtime.get("requests", 0) + 1
         runtime["last_ms"] = elapsed
         return {"detections": detections, "inference_ms": elapsed,
-                "model_name": "YOLO11 trained baseline / best.pt", "weights": runtime["weights"]}
+                "model_name": runtime["model_name"], "weights": runtime["weights"]}
     finally:
         model_lock.release()
 
@@ -191,7 +191,11 @@ def analyze(body: AnalysisRequest):
         if not body.detections:
             narrative = "YOLO: 0 detections. Visual context only (VLM, not verified by YOLO): " + narrative
         # Explicit heuristic, not a measured learning outcome or a fabricated VLM score.
-        active = sum(counts[k] for k in ("hand-raising", "reading", "writing"))
+        active = sum(
+            count
+            for label, count in counts.items()
+            if label.lower() in {"hand-raising", "read", "reading", "write", "writing", "blackboard-writing"}
+        )
         score = round(active / len(body.detections), 3) if body.detections else None
         elapsed = round((time.perf_counter() - started) * 1000, 1)
         runtime["requests"] = runtime.get("requests", 0) + 1
